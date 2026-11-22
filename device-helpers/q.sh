@@ -1,0 +1,1 @@
+content query --uri content://com.onyx.content.database.ContentProvider/Metadata --projection id:uuid:progress:lastAccess:readingStatus:extraAttributes --where "nativeAbsolutePath LIKE '%Slushayu-i-povinuyus%'"

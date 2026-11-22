@@ -1,0 +1,74 @@
+# Boox Go 10.3 setup and fixes
+
+Scripts to re-apply my fixes to the Boox Go 10.3 (Android 15, firmware 4.2) after a factory reset or a
+backup restore, plus the tools used to diagnose the problems. Everything runs from Windows PowerShell over
+ADB (`%USERPROFILE%\platform-tools\adb.exe`, device serial `83af2d80`; override with `BOOX_ADB` /
+`BOOX_SERIAL`). The Go needs USB debugging on and this PC allowed.
+
+## After a factory reset
+
+1. **Before the reset:** make a Boox backup (Settings > Backup, gives a `.booxc`) and run
+   `library\Backup-Library.ps1` for text dumps of the library database.
+2. Set up the Go, restore the `.booxc` backup, copy the books back to `/sdcard/Books`, rescan the library.
+3. By hand on the Go:
+   - Install **Voice Access** and complete its own setup (microphone permission etc.).
+   - Turn **Boox app freeze off** (main switch - not readable or settable over ADB).
+   - Set the global reading font to **Noto Serif CJK**.
+   - Automatic shutdown in the power settings: as wanted.
+4. `fixes\Set-VoiceAccessFixes.ps1` - battery exception, background "allow", freeze exclusion,
+   accessibility service and its floating button. Run with `-CheckOnly` first to see the state.
+5. `library\Clear-BookFonts.ps1` (dry run), then `-Execute` - removes the per-book fonts and private themes
+   the backup restore brings back. Then delete `/sdcard/fonts` if the custom fonts came back.
+
+`Set-VoiceAccessFixes.ps1` is also the quick repair when the Voice Access button disappears.
+
+## What was wrong (findings)
+
+- **Voice Access button disappears:** it is Android's floating accessibility shortcut
+  (`secure accessibility_button_targets`), not part of Voice Access. **Force-stopping any app** (e.g.
+  `am force-stop`, "Force stop" in app info) makes Android re-check shortcuts and clear it - confirmed:
+  NeoReader force-stopped 12:15:33, button cleared 12:15:34. Swiping an app away in recents does not.
+  A user toggle in Settings also rewrites `enabled_accessibility_services`; a system clear touches only
+  the button target - that is how the watcher tells them apart.
+- **Voice Access killed:** 4 s after waking from Boox freeze sleep, system_server force-stopped Voice Access
+  ("Unable to freeze binder"), Google TTS too. Fixed by turning Boox freeze off, adding Voice Access to the
+  battery whitelist and setting `RUN_ANY_IN_BACKGROUND` to allow (its uid mode had silently gone back to
+  `ignore`). Verified with 9 sleep/deep-sleep/wake cycles without a single failure.
+- `freeze_inactive_detect_include_foreground_service` = «Не приостанавливать приложения, работающие в
+  фоновом режиме»; **1 = on = protective**.
+- Android's own app freezer is off (`use_freezer=false`); the freezing was Boox's.
+- "Stay awake while plugged in" for USB (`stay_on_while_plugged_in=2`) does nothing: the Go reports
+  AC power when on USB.
+
+## Library database notes
+
+Provider `content://com.onyx.content.database.ContentProvider`, tables `Metadata`, `Annotation`, `Bookmark`.
+
+- A moved file needs `nativeAbsolutePath`, `location`, `nocasePath` and `idString` changed together
+  (plus the `mv`); a rescan instead creates a new entry and the old one gets `status=1` (missing).
+- `content update --bind name:s:VALUE`: escape `\` -> `\\` first, then `:` -> `\:`. Wrong order or missing
+  escapes silently corrupt the value. `lib\library.ps1` does this and the scripts verify after writing.
+- Long commands go through a pushed script (`Invoke-GoScript`), output is read through `exec-out` so
+  Cyrillic text survives.
+- The page a book opens at comes from `current_page_position_v2/_v3` in `extraAttributes`, not from
+  `progress` - restore both. Close the book first (an open book writes its state back on close);
+  never force-stop NeoReader (clears the Voice Access button).
+- Theme: `theme_style_id` `text_reflow_origin` = shared «Исходный», `doc_private_<uuid>` = private per-book
+  theme. Font override: `font_face_mapping`, `fontPath`.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `fixes\Set-VoiceAccessFixes.ps1` | Voice Access background protection + button, idempotent, `-CheckOnly` |
+| `library\Backup-Library.ps1` | Dumps Metadata/Annotation/Bookmark + book file list to `%USERPROFILE%\Boox-Go-backup\<date>` |
+| `library\Clear-BookFonts.ps1` | Removes per-book fonts and private themes (dry run unless `-Execute`) |
+| `library\Find-Book.ps1` | Look up books by path/title or a SQL where clause |
+| `library\Set-BookFields.ps1` | Write fields of one entry (e.g. progress) with escaping, then verify |
+| `lib\common.ps1`, `lib\library.ps1` | Shared ADB and database helpers |
+| `diagnostics\Watch-Accessibility.ps1` | Read-only settings watcher with snapshots on accessibility changes |
+| `diagnostics\Record-Logcat.ps1` | Continuous full logcat to the PC |
+| `diagnostics\Test-SleepCycles.ps1` | Sleep / deep sleep / wake test with automatic diagnosis |
+| `device-helpers\` | The one-off scripts that were left in `/data/local/tmp` on the Go, kept as examples |
+
+Logs go to `logs\` (ignored by git).
