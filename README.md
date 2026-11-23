@@ -63,8 +63,8 @@ Symptom: unplugged, while reading without speaking, Voice Access stops reacting;
   (seen 2.06 s after the mic closed), Voice Access's restart timer is frozen and it stays deaf until a wake-up.
 - On USB the kernel never really suspends (wakeup sources `a600000.ssusb`, `onyx_charging_lock`), so it can't be
   reproduced plugged in.
-- **Fix:** MacroDroid holds a `PARTIAL_WAKE_LOCK` while the screen is on. Macro 1: triggers *Screen On* + *Regular
-  interval 30 min*, constraint *Screen On*, actions *Keep Device Awake: Disable*, then *Enable* with "Screen off"
+- **Fix:** MacroDroid holds a `PARTIAL_WAKE_LOCK` while the screen is on. Macro 1: triggers *Screen On* + *Device Boot* +
+  *Regular interval 30 min*, constraint *Screen On*, actions *Keep Device Awake: Disable*, then *Enable* with "Screen off"
   (CPU only). Macro 2: trigger *Screen Off*, action *Keep Device Awake: Disable*. The interval renews it before
   Boox's 90-minute wakelock limit.
 - Boox refuses wakelocks unless the app has "stay active" (`fullPMAccess`); its cached list is rebuilt at boot or when
