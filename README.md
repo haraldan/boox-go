@@ -15,14 +15,43 @@ ADB (`%USERPROFILE%\platform-tools\adb.exe`, device serial `83af2d80`; override 
    - Turn **Boox app freeze off** (main switch - not readable or settable over ADB).
    - Set the global reading font to **Noto Serif CJK**.
    - Automatic shutdown in the power settings: as wanted.
-4. `fixes\Set-VoiceAccessFixes.ps1` - battery exception, background "allow", freeze exclusion,
+4. `fixes\Set-VoiceAccessFixes.ps1` - Boox per-app optimisation off + "stay active" on for Voice Access
+   (via `Set-BooxAppOptimization.ps1`), battery exception, background "allow", freeze exclusion,
    accessibility service and its floating button. Run with `-CheckOnly` first to see the state.
 5. `library\Clear-BookFonts.ps1` (dry run), then `-Execute` - removes the per-book fonts and private themes
    the backup restore brings back. Then delete `/sdcard/fonts` if the custom fonts came back.
 
 `Set-VoiceAccessFixes.ps1` is also the quick repair when the Voice Access button disappears.
 
-## What was wrong (findings)
+**If Voice Access is dead after switching the Go on** (button does nothing): open the Voice Access app from
+the app list, wait a few seconds, go back. Don't tap "Turn on Voice Access" - just opening the app starts the
+stuck service. With the optimisation fix in place this should no longer be needed.
+
+## Voice Access dying at boot (solved 2026-11-23)
+
+Found from boot-loop tests (`diagnostics\Test-BootKill.ps1`) and the decompiled firmware
+(Boox `framework.jar`, `android.onyx.optimization.*`):
+
+- **The kill:** Boox's `OECService` starts disabled at every boot; when the Boox launcher (`com.onyx`)
+  enables it, `eacEnableStatusChangedImpl()` kills every running app whose Boox per-app optimisation is on
+  (`supportEAC && enable`; only the current keyboard and System UI are spared) - `am_kill` reason
+  `eac_enable_status_changed`, preceded by a harmless "Unable to freeze binder". It hit Voice Access on
+  every tested boot in which Voice Access was running (about 30), ~0.5-1 s after Android started it.
+- **Why Voice Access sometimes stayed dead:** a race. Killed after its accessibility service was created,
+  Android restarts it 1 s later ("Scheduling restart of crashed service"). Killed slightly earlier, Android
+  keeps the service "pending" for a process it never starts - accessibility shows it as "Binding" forever
+  (5 of those boots; still dead 30 min later). Opening the app starts the process and the pending service.
+  Toggling it in Settings in that state crashed it (BadTokenException) once.
+- **The background reset:** at boot `EACPMImpl.initAppForceStandBy()` sets the `RUN_ANY_IN_BACKGROUND` uid mode
+  of every optimised app to `ignore` unless its per-app "Stay active in the background" (`fullPMAccess`) is on.
+  "Unlimited" in the panel only sets the timeout (`fullPMAccessTimeout=-1`), not `fullPMAccess`.
+- **The fix:** `fixes\Set-BooxAppOptimization.ps1` sets Voice Access's config to `enable=false`,
+  `fullPMAccess=true` through `service call oec_service 12` (the Go's Optimize panel shows no master switch).
+  Stored persistently; first boot after it: no kill, uid mode stayed unset. The panel's Reset or "Cloud config"
+  may undo it - `Set-VoiceAccessFixes.ps1 -CheckOnly` shows it.
+- Boox autostart and "Stay active: Unlimited" change neither the kill nor the reset.
+
+## What was wrong earlier (findings)
 
 - **Voice Access button disappears:** it is Android's floating accessibility shortcut
   (`secure accessibility_button_targets`), not part of Voice Access. **Force-stopping any app** (e.g.
@@ -61,6 +90,8 @@ Provider `content://com.onyx.content.database.ContentProvider`, tables `Metadata
 | Path | What |
 | --- | --- |
 | `fixes\Set-VoiceAccessFixes.ps1` | Voice Access background protection + button, idempotent, `-CheckOnly` |
+| `fixes\Set-BooxAppOptimization.ps1` | Boox per-app optimisation / "stay active" for any app via `oec_service`, backup + `-Restore` |
+| `backups\oec\` | Saved Boox optimisation configs (JSON) from before each change |
 | `library\Backup-Library.ps1` | Dumps Metadata/Annotation/Bookmark + book file list to `%USERPROFILE%\Boox-Go-backup\<date>` |
 | `library\Clear-BookFonts.ps1` | Removes per-book fonts and private themes (dry run unless `-Execute`) |
 | `library\Find-Book.ps1` | Look up books by path/title or a SQL where clause |
@@ -69,6 +100,7 @@ Provider `content://com.onyx.content.database.ContentProvider`, tables `Metadata
 | `diagnostics\Watch-Accessibility.ps1` | Read-only settings watcher with snapshots on accessibility changes |
 | `diagnostics\Record-Logcat.ps1` | Continuous full logcat to the PC |
 | `diagnostics\Test-SleepCycles.ps1` | Sleep / deep sleep / wake test with automatic diagnosis |
+| `diagnostics\Test-BootKill.ps1` | Reboot loop: Boox kill at boot, Voice Access state, uid mode trace, captures of bad boots |
 | `device-helpers\` | The one-off scripts that were left in `/data/local/tmp` on the Go, kept as examples |
 
 Logs go to `logs\` (ignored by git).
