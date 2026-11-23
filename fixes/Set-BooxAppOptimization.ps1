@@ -27,6 +27,7 @@ param(
   [string]$Package = 'com.google.android.apps.accessibility.voiceaccess',
   [bool]$Optimization = $false,
   [bool]$StayActive = $true,
+  [long]$StayActiveTimeout = -1,   # -1 = unlimited; otherwise Boox force-stops the app after this many ms in the background
   [switch]$CheckOnly,
   [switch]$NoFollowUp,
   [string]$Restore,
@@ -45,10 +46,9 @@ function Get-AppConfigJson([string]$pkg) {
   $line.Substring($line.IndexOf('{'))
 }
 
-# Replace a boolean value at an exact JSON path ('enable' = top level, 'extraConfig/fullPMAccess'),
-# keeping the rest of the text byte-identical.
-function Set-JsonBool([string]$json, [string]$targetPath, [bool]$value) {
-  $want = if ($value) { 'true' } else { 'false' }
+# Replace a scalar value (true/false/number) at an exact JSON path ('enable' = top level,
+# 'extraConfig/fullPMAccess'), keeping the rest of the text byte-identical.
+function Set-JsonValue([string]$json, [string]$targetPath, [string]$want) {
   $path = [Collections.Generic.List[string]]::new(); $lastKey = $null; $depth = 0
   for ($k = 0; $k -lt $json.Length; $k++) {
     $ch = $json[$k]
@@ -58,8 +58,9 @@ function Set-JsonBool([string]$json, [string]$targetPath, [bool]$value) {
         $lastKey = $json.Substring($k + 1, $end - $k - 1)
         $full = (@($path) + $lastKey) -join '/'
         if ($full -eq $targetPath) {
-          $v = $end + 2; $cur = if ($json.Substring($v, 4) -eq 'true') { 'true' } elseif ($json.Substring($v, 5) -eq 'false') { 'false' } else { throw "$targetPath is not a boolean" }
-          return $json.Substring(0, $v) + $want + $json.Substring($v + $cur.Length)
+          $v = $end + 2; $m = [regex]::Match($json.Substring($v), '^(true|false|-?\d+(\.\d+)?)')
+          if (-not $m.Success) { throw "$targetPath is not a boolean or number" }
+          return $json.Substring(0, $v) + $want + $json.Substring($v + $m.Length)
         }
       }
       $k = $end; continue
@@ -70,21 +71,24 @@ function Set-JsonBool([string]$json, [string]$targetPath, [bool]$value) {
   }
   throw "$targetPath not found in config"
 }
+function Set-JsonBool([string]$json, [string]$targetPath, [bool]$value) { Set-JsonValue $json $targetPath $(if ($value) { 'true' } else { 'false' }) }
 
 $cur = Get-AppConfigJson $Package
 $o = $cur | ConvertFrom-Json -Depth 100
-"$Package : optimisation (enable) = $($o.enable), stay active (fullPMAccess) = $($o.extraConfig.fullPMAccess), timeout = $($o.extraConfig.fullPMAccessTimeout)"
+"$Package : optimisation (enable) = $($o.enable), stay active (fullPMAccess) = $($o.extraConfig.fullPMAccess), stay-active time (fullPMAccessTimeout) = $($o.extraConfig.fullPMAccessTimeout)"
 if ($CheckOnly) { return }
 
 if ($Restore) { $new = [IO.File]::ReadAllText((Resolve-Path $Restore)).Trim() }
 else {
-  if ($o.enable -eq $Optimization -and $o.extraConfig.fullPMAccess -eq $StayActive) { 'already as wanted - nothing to do'; return }
-  $new = Set-JsonBool (Set-JsonBool $cur 'enable' $Optimization) 'extraConfig/fullPMAccess' $StayActive
-  # safety: valid JSON, same package, nothing else changed
+  if ($o.enable -eq $Optimization -and $o.extraConfig.fullPMAccess -eq $StayActive -and $o.extraConfig.fullPMAccessTimeout -eq $StayActiveTimeout) { 'already as wanted - nothing to do'; return }
+  $new = Set-JsonBool $cur 'enable' $Optimization
+  $new = Set-JsonBool $new 'extraConfig/fullPMAccess' $StayActive
+  $new = Set-JsonValue $new 'extraConfig/fullPMAccessTimeout' "$StayActiveTimeout"
+  # safety: valid JSON, same package, nothing but the three values changed
   $a = $cur | ConvertFrom-Json -Depth 100; $b = $new | ConvertFrom-Json -Depth 100
   if ($b.pkgName -ne $Package) { throw 'package name mismatch' }
-  $a.enable = $b.enable; $a.extraConfig.fullPMAccess = $b.extraConfig.fullPMAccess
-  if (($a | ConvertTo-Json -Depth 100 -Compress) -cne ($b | ConvertTo-Json -Depth 100 -Compress)) { throw 'edit changed more than the two values - aborting' }
+  $a.enable = $b.enable; $a.extraConfig.fullPMAccess = $b.extraConfig.fullPMAccess; $a.extraConfig.fullPMAccessTimeout = $b.extraConfig.fullPMAccessTimeout
+  if (($a | ConvertTo-Json -Depth 100 -Compress) -cne ($b | ConvertTo-Json -Depth 100 -Compress)) { throw 'edit changed more than the intended values - aborting' }
 }
 New-Item -ItemType Directory -Force $BackupDir | Out-Null
 $bk = "$BackupDir\${Package}_$(Get-Date -Format 'yyyyMMdd_HHmmss').json"
@@ -94,5 +98,5 @@ $res = Invoke-GoScript "service call oec_service 12 i32 1 s16 $(ConvertTo-ShQuot
 "service call: $("$res".Trim())"
 Start-Sleep 5
 $o2 = (Get-AppConfigJson $Package) | ConvertFrom-Json -Depth 100
-"stored now: optimisation (enable) = $($o2.enable), stay active (fullPMAccess) = $($o2.extraConfig.fullPMAccess)"
+"stored now: optimisation (enable) = $($o2.enable), stay active (fullPMAccess) = $($o2.extraConfig.fullPMAccess), stay-active time = $($o2.extraConfig.fullPMAccessTimeout)"
 if ($Package -eq $VoiceAccess -and -not $NoFollowUp) { Start-Sleep 3; & "$PSScriptRoot\Set-VoiceAccessFixes.ps1" }
