@@ -12,12 +12,15 @@ ADB (`%USERPROFILE%\platform-tools\adb.exe`, device serial `83af2d80`; override 
 2. Set up the Go, restore the `.booxc` backup, copy the books back to `/sdcard/Books`, rescan the library.
 3. By hand on the Go:
    - Install **Voice Access** and complete its own setup (microphone permission etc.).
+   - Install **MacroDroid** and set up the two keep-awake macros (see
+     [MacroDroid keep-awake helper](#macrodroid-keep-awake-helper)); switch on Boox autostart for it.
    - Turn **Boox app freeze off** (main switch - not readable or settable over ADB).
    - Set the global reading font to **Noto Serif CJK**.
    - Automatic shutdown in the power settings: as wanted.
 4. `fixes\Set-VoiceAccessFixes.ps1` - Boox per-app optimisation off + "stay active" on for Voice Access
    (via `Set-BooxAppOptimization.ps1`), battery exception, background "allow", freeze exclusion,
-   accessibility service and its floating button. Run with `-CheckOnly` first to see the state.
+   accessibility service and its floating button; the same Boox/Android protection for MacroDroid
+   (via `Set-KeepRunning.ps1`). Run with `-CheckOnly` first to see the state.
 5. `library\Clear-BookFonts.ps1` (dry run), then `-Execute` - removes the per-book fonts and private themes
    the backup restore brings back. Then delete `/sdcard/fonts` if the custom fonts came back.
 
@@ -63,13 +66,44 @@ Symptom: unplugged, while reading without speaking, Voice Access stops reacting;
   (seen 2.06 s after the mic closed), Voice Access's restart timer is frozen and it stays deaf until a wake-up.
 - On USB the kernel never really suspends (wakeup sources `a600000.ssusb`, `onyx_charging_lock`), so it can't be
   reproduced plugged in.
-- **Fix:** MacroDroid holds a `PARTIAL_WAKE_LOCK` while the screen is on. Macro 1: triggers *Screen On* + *Device Boot* +
-  *Regular interval 30 min*, constraint *Screen On*, actions *Keep Device Awake: Disable*, then *Enable* with "Screen off"
-  (CPU only). Macro 2: trigger *Screen Off*, action *Keep Device Awake: Disable*. The interval renews it before
-  Boox's 90-minute wakelock limit.
+- **Fix:** MacroDroid holds a `PARTIAL_WAKE_LOCK` while the screen is on - see
+  [MacroDroid keep-awake helper](#macrodroid-keep-awake-helper).
 - Boox refuses wakelocks unless the app has "stay active" (`fullPMAccess`); its cached list is rebuilt at boot or when
   the app's `RUN_ANY_IN_BACKGROUND` op changes. `fixes\Set-KeepRunning.ps1` sets everything for MacroDroid
-  (also called from `Set-VoiceAccessFixes.ps1`). Switch on Boox autostart for MacroDroid by hand.
+  (also called from `Set-VoiceAccessFixes.ps1`).
+
+## MacroDroid keep-awake helper
+
+Keeps the processor awake (not the screen) while the screen is on, so Boox can't suspend the Go in the 2 s gaps
+when Voice Access restarts its microphone. Released when the screen goes off, so the Go still reaches deep sleep.
+
+1. Install **MacroDroid** (Play Store) and open it once; allow its battery-optimisation exemption if asked.
+2. Boox app management: switch on **autostart** («Настройки автозагрузки») for MacroDroid (not settable over ADB).
+3. **Macro 1 - "Keep awake while the screen is on"**
+   - Triggers:
+     - *Screen On* (Device Events; search "screen")
+     - *Device Boot* - after a boot the screen is already on, so *Screen On* never fires
+     - *Regular Interval: every 30 minutes* - renews the wakelock before Boox's 90-minute limit
+   - Actions, in this order:
+     1. *Keep Device Awake → Disable* - releases a wakelock Boox may have silently ended, so the next step
+        really acquires a new one
+     2. *Keep Device Awake → Enable*, option **"Screen off"** = `PARTIAL_WAKE_LOCK`, CPU only. Not "Screen on" or
+        "Screen dim": those keep the screen on and the Go would never go to sleep.
+   - Constraint: *Screen On* - otherwise the 30-minute trigger would grab the wakelock while the Go sleeps and keep
+     it out of deep sleep until morning.
+4. **Macro 2 - "Release when the screen goes off"**
+   - Trigger: *Screen Off*
+   - Action: *Keep Device Awake → Disable*
+5. With the Go plugged in, run `fixes\Set-VoiceAccessFixes.ps1`. It gives MacroDroid the Boox/Android protection
+   (`Set-KeepRunning.ps1`): optimisation off, stay active on with unlimited time, battery exception, background
+   "allow", and refreshes Boox's wakelock allow list. Without it Boox logs
+   `WakeLock tag:macrodroid:keepawakeaction from [com.arlosoft.macrodroid] is forbidden`.
+
+**Check** (Go plugged in, screen on):
+`adb shell "dumpsys power | grep keepawake"` shows `PARTIAL_WAKE_LOCK 'macrodroid:keepawakeaction'`; with the screen
+off it must be gone (`dumpsys power | sed -n '/Wake Lock Log/,/^$/p'` shows ACQ on screen on, REL on screen off).
+Verified 2026-11-23: released 27 ms after screen off, re-acquired 31 ms after screen on, taken right after boot,
+deep sleep (`ONYX_PM_STATE ... mem[3]`) reached with the screen off.
 
 ## The Voice Access button disappearing
 
