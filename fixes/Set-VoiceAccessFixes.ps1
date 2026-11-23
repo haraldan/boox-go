@@ -50,6 +50,12 @@ Step 'Voice Access service enabled' { if ("$(Invoke-GoShell 'settings get secure
 Step 'button target (Быстрый запуск)' { if ("$(Invoke-GoShell 'settings get secure accessibility_button_targets')" -match [regex]::Escape($VoiceAccessService)) { 'yes' } else { 'no' } } 'yes' { Add-ToList accessibility_button_targets }
 Step 'button mode (1 = floating)' { Invoke-GoShell 'settings get secure accessibility_button_mode' } '1' { Invoke-GoShell 'settings put secure accessibility_button_mode 1' }
 
+# Keep-awake helper: MacroDroid holds a partial wakelock while the screen is on, so Boox can't suspend the Go in
+# the 2 s gaps when Voice Access restarts its microphone (it would stay deaf until the next touch).
+$helper = 'com.arlosoft.macrodroid'
+if (Invoke-GoShell "pm path $helper") { ""; "Keep-awake helper (MacroDroid):"; & "$PSScriptRoot\Set-KeepRunning.ps1" -Package $helper -CheckOnly:$CheckOnly | Select-Object -Skip 1 }
+else { ""; "Keep-awake helper MacroDroid NOT installed - Voice Access can go deaf after 30 s of silence while reading unplugged (see README)" }
+
 "Voice Access process: " + $(if ($p = "$(Invoke-GoShell "pidof $va")".Trim()) { "running (pid $p)" } else { 'NOT running - open Voice Access once' })
 ""
 "Not readable from Android settings, check by hand on the Go:"

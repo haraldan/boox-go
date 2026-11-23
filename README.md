@@ -51,6 +51,34 @@ Found from boot-loop tests (`diagnostics\Test-BootKill.ps1`) and the decompiled 
   may undo it - `Set-VoiceAccessFixes.ps1 -CheckOnly` shows it.
 - Boox autostart and "Stay active: Unlimited" change neither the kill nor the reset.
 
+## Voice Access going deaf while reading (solved 2026-11-23)
+
+Symptom: unplugged, while reading without speaking, Voice Access stops reacting; any touch brings it back.
+
+- After 30 s without speech, Google's recognizer ends the session (`NO_SPEECH_DETECTED`) and Voice Access
+  reopens the microphone 2.1-2.2 s later. Not configurable (the Voice Access "stop after 30 s" option is something else).
+- Boox's power manager (`OnyxPowerManager`, idle delay `sys.onyx.idledelay` = 3000 ms after the last touch) lets the
+  system really suspend (s2idle, "Freezing user space processes") while the e-ink screen stays on, as soon as no
+  wakelock is held. The microphone's `AudioIn` wakelock is gone during the 2 s gap; if the suspend wins the race
+  (seen 2.06 s after the mic closed), Voice Access's restart timer is frozen and it stays deaf until a wake-up.
+- On USB the kernel never really suspends (wakeup sources `a600000.ssusb`, `onyx_charging_lock`), so it can't be
+  reproduced plugged in.
+- **Fix:** MacroDroid holds a `PARTIAL_WAKE_LOCK` while the screen is on. Macro 1: triggers *Screen On* + *Regular
+  interval 30 min*, constraint *Screen On*, actions *Keep Device Awake: Disable*, then *Enable* with "Screen off"
+  (CPU only). Macro 2: trigger *Screen Off*, action *Keep Device Awake: Disable*. The interval renews it before
+  Boox's 90-minute wakelock limit.
+- Boox refuses wakelocks unless the app has "stay active" (`fullPMAccess`); its cached list is rebuilt at boot or when
+  the app's `RUN_ANY_IN_BACKGROUND` op changes. `fixes\Set-KeepRunning.ps1` sets everything for MacroDroid
+  (also called from `Set-VoiceAccessFixes.ps1`). Switch on Boox autostart for MacroDroid by hand.
+
+## The Voice Access button disappearing
+
+Android 15 bug (`AccessibilityManagerService.onPackagesForceStoppedLocked`): when **any** app is force-stopped,
+every button target of a service that requests the accessibility button is removed - not only the stopped app's.
+Force-stops come from "Force stop" in app info, `am force-stop`, and Boox's `ApplicationFreezeController`, which
+force-stops apps 5 min after they go to the background unless their stay-active time is unlimited. Restore with
+`Set-VoiceAccessFixes.ps1` or switch «Быстрый запуск функции Voice Access» back on.
+
 ## What was wrong earlier (findings)
 
 - **Voice Access button disappears:** it is Android's floating accessibility shortcut
@@ -90,6 +118,7 @@ Provider `content://com.onyx.content.database.ContentProvider`, tables `Metadata
 | Path | What |
 | --- | --- |
 | `fixes\Set-VoiceAccessFixes.ps1` | Voice Access background protection + button, idempotent, `-CheckOnly` |
+| `fixes\Set-KeepRunning.ps1` | Boox + Android protection for any app that must keep running (used for MacroDroid) |
 | `fixes\Set-BooxAppOptimization.ps1` | Boox per-app optimisation / "stay active" for any app via `oec_service`, backup + `-Restore` |
 | `backups\oec\` | Saved Boox optimisation configs (JSON) from before each change |
 | `library\Backup-Library.ps1` | Dumps Metadata/Annotation/Bookmark + book file list to `%USERPROFILE%\Boox-Go-backup\<date>` |
@@ -100,6 +129,8 @@ Provider `content://com.onyx.content.database.ContentProvider`, tables `Metadata
 | `diagnostics\Watch-Accessibility.ps1` | Read-only settings watcher with snapshots on accessibility changes |
 | `diagnostics\Record-Logcat.ps1` | Continuous full logcat to the PC |
 | `diagnostics\Test-SleepCycles.ps1` | Sleep / deep sleep / wake test with automatic diagnosis |
+| `diagnostics\Watch-Listening.ps1` | Samples Voice Access's microphone, process and power state every 2 s (keeps the Go awake!) |
+| `diagnostics\Save-LogOnConnect.ps1` | Saves the full log the moment the Go is plugged in (for unplugged tests) |
 | `diagnostics\Test-BootKill.ps1` | Reboot loop: Boox kill at boot, Voice Access state, uid mode trace, captures of bad boots |
 | `device-helpers\` | The one-off scripts that were left in `/data/local/tmp` on the Go, kept as examples |
 

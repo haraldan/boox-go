@@ -40,4 +40,11 @@ Step 'Boox: optimisation off, stay active on, unlimited' { Get-Oec } 'optimisati
 Step 'battery whitelist' { if (Invoke-GoShell "dumpsys deviceidle whitelist" | Select-String ",$Package,") { 'yes' } else { 'no' } } 'yes' { Invoke-GoShell "dumpsys deviceidle whitelist +$Package" }
 Step 'RUN_ANY_IN_BACKGROUND (uid)' { $u = Invoke-GoShell "cmd appops get --uid $Package RUN_ANY_IN_BACKGROUND" | Select-String 'Uid mode'; if ($u) { "$u" -replace '.*: ', '' -replace ';.*', '' } else { 'allow' } } 'allow' { Invoke-GoShell "cmd appops set --uid $Package RUN_ANY_IN_BACKGROUND allow" }
 Step 'RUN_ANY_IN_BACKGROUND (pkg)' { $p = Invoke-GoShell "cmd appops get $Package RUN_ANY_IN_BACKGROUND" | Select-String -NotMatch 'Uid mode|No operations|Default mode' | Select-Object -First 1; if ($p) { "$p" -replace '.*: ', '' -replace ';.*', '' } else { 'allow' } } 'allow' { Invoke-GoShell "cmd appops set $Package RUN_ANY_IN_BACKGROUND allow" }
+# Boox's wakelock check uses a cached "full PM access" list (PMBundle). It is rebuilt at boot from the configs
+# above, and otherwise only updated when the app's RUN_ANY_IN_BACKGROUND op changes (OnyxAppOpsHelper ->
+# UpdateFullPMPkgsAction: allowed = on the list). Flip the op once so the new setting counts without a reboot.
+if (-not $CheckOnly) {
+  Invoke-GoShell "cmd appops set $Package RUN_ANY_IN_BACKGROUND ignore; sleep 1; cmd appops set $Package RUN_ANY_IN_BACKGROUND allow" | Out-Null
+  "  refreshed Boox's wakelock allow list (background setting toggled ignore -> allow)"
+}
 "  process: " + $(if ($p = "$(Invoke-GoShell "pidof $Package")".Trim()) { "running (pid $p)" } else { 'NOT running - open the app once' })
